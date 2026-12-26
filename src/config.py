@@ -35,6 +35,26 @@ SPLIT_FRACTIONS: tuple[float, float, float] = (0.60, 0.20, 0.20)
 N_TRIALS: int = 25
 AUGMENTATION_RATIOS: tuple[float, ...] = (0.5, 1.0, 2.0)
 
+# CTGAN defaults (sized for 4 GB VRAM RTX 3050 Laptop GPU)
+CTGAN_EPOCHS: int = 300
+CTGAN_BATCH_SIZE: int = 1000  # Even and divisible by CTGAN_PAC (10); ~1.09s/ep, ~78 MB VRAM
+CTGAN_PAC: int = 10
+CTGAN_GENERATOR_DIM: tuple[int, ...] = (256, 256)
+CTGAN_DISCRIMINATOR_DIM: tuple[int, ...] = (256, 256)
+CTGAN_LOG_TRANSFORM_COLS: tuple[str, ...] = ("TransactionAmt",)
+
+# Experiment tracking (local SQLite MLflow backend; excluded via .gitignore under mlruns/)
+MLFLOW_TRACKING_DIR: Path = PROJECT_ROOT / "mlruns"
+MLFLOW_TRACKING_URI: str = f"sqlite:///{(MLFLOW_TRACKING_DIR / 'mlflow.db').as_posix()}"
+MLFLOW_EXPERIMENT_NAME: str = "synfra-ieee-cis-v1"
+BENCHMARK_DIR: Path = SYNTHETIC_DIR / "benchmark_v1"
+
+# V1 Privacy audit (DCR) defaults — Option A: utility uses 100% train fraud;
+# dedicated 85/15 split is used for the in-time privacy diagnostic control.
+PRIVACY_IN_TIME_HOLDOUT: float = 0.15
+DCR_FLAG_THRESHOLD: float = 0.60
+DCR_REPEATS: int = 3
+
 # Column roles
 ID_COL: str = "TransactionID"
 TIME_COL: str = "TransactionDT"
@@ -55,7 +75,7 @@ MAX_FEATURES: int = 50
 CORR_THRESHOLD: float = 0.95
 ADD_MISSING_INDICATORS: bool = False  # If enabled, indicators count strictly toward MAX_FEATURES.
 
-# Starting core feature set (before >80% missingness filter and V* LightGBM gain fill)
+# Starting core feature set (before >80% missingness filter and V* XGBoost gain fill)
 CORE_FEATURES: tuple[str, ...] = (
     "TransactionAmt",
     "ProductCD",

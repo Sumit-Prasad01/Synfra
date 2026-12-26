@@ -214,14 +214,14 @@ def _log_report(summary: dict, prep) -> None:
             entry["column"],
             entry["abs_corr"],
             entry["correlated_with"],
-            entry["lgbm_gain"],
+            entry["xgb_gain"],
         )
     if len(rep["corr_skipped"]) > 15:
         logger.info("  ... and %d more (see schema.json)", len(rep["corr_skipped"]) - 15)
 
     logger.info("Selected features: %s", ", ".join(prep.selected_features_))
     if rep["selected_v_gains"]:
-        logger.info("Selected V* features (LightGBM gain on train):")
+        logger.info("Selected V* features (XGBoost gain on train):")
         for col, gain in rep["selected_v_gains"].items():
             logger.info("  - %s: %.4f", col, gain)
 

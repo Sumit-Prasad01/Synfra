@@ -7,9 +7,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-import lightgbm as lgb
 import numpy as np
 import pandas as pd
+import xgboost as xgb
 
 from src.config import (
     ADD_MISSING_INDICATORS,
@@ -171,7 +171,7 @@ class FraudPreprocessor:
             or isinstance(dtype, pd.CategoricalDtype)
         )
 
-    def _compute_lgbm_gain(
+    def _compute_xgb_gain(
         self,
         train_df: pd.DataFrame,
         candidate_cols: list[str],
@@ -179,7 +179,7 @@ class FraudPreprocessor:
     ) -> dict[str, float]:
         y = train_df[self.target_col].to_numpy()
         if len(np.unique(y)) < 2:
-            raise ValueError("Train target must contain both classes for LightGBM gain feature selection.")
+            raise ValueError("Train target must contain both classes for XGBoost gain feature selection.")
 
         x = train_df[candidate_cols].copy()
         for col in candidate_cols:
@@ -188,20 +188,20 @@ class FraudPreprocessor:
             elif self._is_categorical_col(x, col):
                 x[col] = x[col].astype("object").where(x[col].notna(), np.nan).astype("category")
 
-        model = lgb.LGBMClassifier(
-            n_estimators=200,
-            learning_rate=0.05,
-            num_leaves=31,
-            subsample_for_bin=50000,
-            random_state=self.feature_selection_seed,
-            deterministic=True,
-            force_col_wise=True,
-            n_jobs=1,
-            verbosity=-1,
-        )
-        model.fit(x, y)
-        gains = model.booster_.feature_importance(importance_type="gain")
-        return {col: float(g) for col, g in zip(candidate_cols, gains)}
+        dtrain = xgb.DMatrix(x, label=y, enable_categorical=True)
+        params = {
+            "objective": "binary:logistic",
+            "tree_method": "hist",
+            "device": "cpu",
+            "nthread": 1,  # Deterministic train-only feature ranking across runs.
+            "learning_rate": 0.05,
+            "max_depth": 6,
+            "seed": int(self.feature_selection_seed),
+            "verbosity": 0,
+        }
+        booster = xgb.train(params=params, dtrain=dtrain, num_boost_round=200)
+        raw_scores = booster.get_score(importance_type="total_gain")
+        return {col: float(raw_scores.get(col, 0.0)) for col in candidate_cols}
 
     def _select_features(self, train_df: pd.DataFrame) -> None:
         protected = set(self.protected_cols)
@@ -244,8 +244,8 @@ class FraudPreprocessor:
         if not all_rank_cols:
             raise ValueError("No candidate features survived missingness and constant filtering.")
 
-        # 3. Rank surviving candidates with deterministic train-only LightGBM gain.
-        gains = self._compute_lgbm_gain(train_df, all_rank_cols, temp_freq_maps)
+        # 3. Rank surviving candidates with deterministic train-only XGBoost total gain.
+        gains = self._compute_xgb_gain(train_df, all_rank_cols, temp_freq_maps)
 
         # Reserve room if missing indicators are explicitly enabled.
         max_base_features = self.max_features
@@ -262,7 +262,7 @@ class FraudPreprocessor:
             )[:max_indicators]
             max_base_features = self.max_features - len(indicator_candidates)
 
-        # 4. Start from surviving core features (capped by LightGBM gain if > max_base_features).
+        # 4. Start from surviving core features (capped by XGBoost gain if > max_base_features).
         if len(core_surviving) <= max_base_features:
             selected_base = list(core_surviving)
         else:
@@ -278,7 +278,7 @@ class FraudPreprocessor:
                 arr = train_df[col].to_numpy(dtype="float32", na_value=np.nan)
                 picked_numeric.append((col, arr))
 
-        # 5. Fill remaining slots with top V* columns by LightGBM gain, skipping |corr| > corr_threshold.
+        # 5. Fill remaining slots with top V* columns by XGBoost gain, skipping |corr| > corr_threshold.
         corr_skipped: list[dict[str, Any]] = []
         v_ranked = sorted(v_surviving, key=lambda c: (-gains.get(c, 0.0), c))
 
@@ -293,7 +293,7 @@ class FraudPreprocessor:
                         "column": col,
                         "correlated_with": matched_col,
                         "abs_corr": round(max_r, 6),
-                        "lgbm_gain": round(gains.get(col, 0.0), 6),
+                        "xgb_gain": round(gains.get(col, 0.0), 6),
                     }
                 )
                 continue
@@ -312,7 +312,7 @@ class FraudPreprocessor:
         self.missing_indicator_cols_ = indicator_cols
         self.selected_features_ = selected_all
         self.selection_report_ = {
-            "feature_selection_method": "core_plus_lgbm_gain_with_corr_dedup",
+            "feature_selection_method": "core_plus_xgb_gain_with_corr_dedup",
             "feature_selection_seed": int(self.feature_selection_seed),
             "missing_threshold": float(self.missing_threshold),
             "corr_threshold": float(self.corr_threshold),
