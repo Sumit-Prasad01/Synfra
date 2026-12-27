@@ -43,6 +43,29 @@ CTGAN_GENERATOR_DIM: tuple[int, ...] = (256, 256)
 CTGAN_DISCRIMINATOR_DIM: tuple[int, ...] = (256, 256)
 CTGAN_LOG_TRANSFORM_COLS: tuple[str, ...] = ("TransactionAmt",)
 
+# TVAE defaults (V2, Phase 2.1)
+TVAE_EPOCHS: int = 300
+TVAE_BATCH_SIZE: int = 500
+TVAE_EMBEDDING_DIM: int = 128
+TVAE_COMPRESS_DIMS: tuple[int, ...] = (128, 128)
+TVAE_DECOMPRESS_DIMS: tuple[int, ...] = (128, 128)
+TVAE_LOSS_FACTOR: int = 2
+TVAE_LOG_TRANSFORM_COLS: tuple[str, ...] = ("TransactionAmt",)
+
+# TabDDPM defaults (V2, Phase 2.1 — compact PyTorch Gaussian + Multinomial diffusion)
+TABDDPM_STEPS: int = 500
+TABDDPM_EPOCHS: int = 250
+TABDDPM_BATCH_SIZE: int = 512
+TABDDPM_LR: float = 1e-3
+TABDDPM_WEIGHT_DECAY: float = 1e-5
+TABDDPM_HIDDEN_DIMS: tuple[int, ...] = (256, 512, 512, 256)
+TABDDPM_DROPOUT: float = 0.0
+TABDDPM_TIME_DIM: int = 128
+TABDDPM_LOG_TRANSFORM_COLS: tuple[str, ...] = ("TransactionAmt",)
+
+# TSTR defaults (V2, Phase 2.3)
+TSTR_LEGIT_SUBSAMPLE: int = 50_000
+
 # Experiment tracking (local SQLite MLflow backend; excluded via .gitignore under mlruns/)
 MLFLOW_TRACKING_DIR: Path = PROJECT_ROOT / "mlruns"
 MLFLOW_TRACKING_URI: str = f"sqlite:///{(MLFLOW_TRACKING_DIR / 'mlflow.db').as_posix()}"

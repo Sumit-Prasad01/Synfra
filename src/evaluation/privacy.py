@@ -11,12 +11,24 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import roc_auc_score
 
 from src.config import DCR_FLAG_THRESHOLD, DCR_REPEATS, PRIVACY_IN_TIME_HOLDOUT
 
 DCR_DISCLAIMER = (
     "DCR measures empirical memorization risk against this specific nearest-neighbor test only. "
     "It is not a mathematical guarantee of privacy or regulatory compliance."
+)
+
+MIA_THREAT_MODEL = (
+    "Attacker holds the released synthetic dataset and the feature schema, has candidate real "
+    "fraud records, and infers whether each was used to train the generator. No model weights "
+    "or training access."
+)
+
+MIA_INTERPRETATION_NOTE = (
+    "AUC near 0.50 means this attack did no better than random guessing. "
+    "It is not a guarantee of privacy."
 )
 
 
@@ -207,4 +219,97 @@ def dual_control_dcr_report(
         "later_period_control": later,
         "memorization_flag": bool(in_time["memorization_flag"]),
         "disclaimer": DCR_DISCLAIMER,
+    }
+
+
+def mia_distance_attack(
+    synth: pd.DataFrame,
+    members: pd.DataFrame,
+    non_members: pd.DataFrame,
+    numeric_cols: list[str],
+    categorical_cols: list[str],
+    seed: int = 42,
+    repeats: int = DCR_REPEATS,
+    chunk: int = 64,
+) -> dict[str, Any]:
+    """Black-box distance-based Membership Inference Attack (Phase 2.4).
+
+    Threat model:
+        Attacker holds the released synthetic dataset and the feature schema, has candidate
+        real fraud records, and infers whether each was used to train the generator.
+        No model weights or training access.
+
+    Scaling uses ``synth``'s 1st-99th percentiles strictly so the attacker uses zero
+    privileged information from ``members``. Score = ``-distance`` to nearest synthetic row.
+    """
+    if len(synth) == 0 or len(members) == 0 or len(non_members) == 0:
+        raise ValueError("synth, members, and non_members must all be non-empty.")
+
+    num = list(numeric_cols)
+    cat = list(categorical_cols)
+    # Strictly scale on the released synthetic dataset only (black-box threat model).
+    s, m, nm = _encode([synth, members, non_members], synth, num, cat)
+
+    d_members = _nearest(m, s, chunk=chunk)
+    d_non_members = _nearest(nm, s, chunk=chunk)
+    n_bal = min(len(d_members), len(d_non_members))
+
+    rng = np.random.default_rng(int(seed))
+    aucs: list[float] = []
+    for _ in range(repeats):
+        mi = rng.choice(len(d_members), size=n_bal, replace=False)
+        ni = rng.choice(len(d_non_members), size=n_bal, replace=False)
+        y = np.concatenate([np.ones(n_bal, dtype="int8"), np.zeros(n_bal, dtype="int8")])
+        scores = np.concatenate([-d_members[mi], -d_non_members[ni]])
+        aucs.append(float(roc_auc_score(y, scores)))
+
+    return {
+        "mia_roc_auc_mean": float(np.mean(aucs)),
+        "mia_roc_auc_std": float(np.std(aucs, ddof=1)) if len(aucs) >= 2 else 0.0,
+        "median_dist_members": float(np.median(d_members)),
+        "median_dist_non_members": float(np.median(d_non_members)),
+        "n_per_class": int(n_bal),
+        "repeats": int(repeats),
+        "threat_model": MIA_THREAT_MODEL,
+        "interpretation": MIA_INTERPRETATION_NOTE,
+    }
+
+
+def dual_control_mia_report(
+    synth: pd.DataFrame,
+    members: pd.DataFrame,
+    in_time_control: pd.DataFrame,
+    later_control: pd.DataFrame,
+    numeric_cols: list[str],
+    categorical_cols: list[str],
+    seed: int = 42,
+    repeats: int = DCR_REPEATS,
+    chunk: int = 64,
+) -> dict[str, Any]:
+    """Run distance-based MIA against in-time control (primary) and later fraud (secondary)."""
+    in_time = mia_distance_attack(
+        synth=synth,
+        members=members,
+        non_members=in_time_control,
+        numeric_cols=numeric_cols,
+        categorical_cols=categorical_cols,
+        seed=seed,
+        repeats=repeats,
+        chunk=chunk,
+    )
+    later = mia_distance_attack(
+        synth=synth,
+        members=members,
+        non_members=later_control,
+        numeric_cols=numeric_cols,
+        categorical_cols=categorical_cols,
+        seed=seed,
+        repeats=repeats,
+        chunk=chunk,
+    )
+    return {
+        "in_time_control_primary": in_time,
+        "later_period_control_secondary": later,
+        "threat_model": MIA_THREAT_MODEL,
+        "interpretation": MIA_INTERPRETATION_NOTE,
     }

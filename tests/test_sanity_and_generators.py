@@ -25,9 +25,13 @@ from src.models.generators.base import (
 )
 from src.models.generators.sdv_models import (
     CTGANGenerator,
+    TVAEGenerator,
     extract_fraud_train_features,
+    extract_legit_train_features,
     resolve_ctgan_batch_size,
+    resolve_even_batch_size,
 )
+from src.models.generators.tabddpm import TabDDPMGenerator
 
 
 def _mini_schema() -> dict[str, dict[str, Any]]:
@@ -171,3 +175,83 @@ def test_ctgan_generator_fit_sample_save_load_on_fixture(tmp_path: Path) -> None
     assert len(synth2) == 15
     assert list(synth2.columns) == list(fraud_df.columns)
     assert 0.0 <= pass_rate(synth2, prep.schema_) <= 1.0
+
+
+def test_tvae_generator_fit_sample_save_load_on_fixture(tmp_path: Path) -> None:
+    df = make_fixture(n=2000, seed=0)
+    tr_raw, _, _ = chronological_split(df)
+    prep = FraudPreprocessor().fit(tr_raw)
+    tr_read = prep.transform(tr_raw)
+
+    fraud_df = extract_fraud_train_features(tr_read)
+    assert resolve_even_batch_size(len(fraud_df), 500) % 2 == 0
+
+    with pytest.raises(ValueError, match="protected columns"):
+        TVAEGenerator(epochs=1, enable_gpu=False).fit(tr_read.head(50), prep.schema_, seed=42)
+
+    gen = TVAEGenerator(
+        epochs=2,
+        batch_size=500,
+        compress_dims=(64, 64),
+        decompress_dims=(64, 64),
+        enable_gpu=False,
+    )
+    gen.fit(fraud_df, prep.schema_, seed=42)
+    synth = gen.sample(20)
+    assert len(synth) == 20
+    assert list(synth.columns) == list(fraud_df.columns)
+    for col in fraud_df.columns:
+        assert synth[col].dtype == fraud_df[col].dtype
+    assert (synth["TransactionAmt"] >= 0).all()
+
+    save_dir = tmp_path / "tvae_ckpt"
+    gen.save(save_dir)
+    loaded = TVAEGenerator.load(save_dir)
+    synth2 = loaded.sample(15)
+    assert len(synth2) == 15
+    assert list(synth2.columns) == list(fraud_df.columns)
+    assert 0.0 <= pass_rate(synth2, prep.schema_) <= 1.0
+
+
+def test_tabddpm_generator_fit_sample_save_load_on_fixture(tmp_path: Path) -> None:
+    df = make_fixture(n=2000, seed=0)
+    tr_raw, _, _ = chronological_split(df)
+    prep = FraudPreprocessor().fit(tr_raw)
+    tr_read = prep.transform(tr_raw)
+
+    fraud_df = extract_fraud_train_features(tr_read)
+    legit_sub = extract_legit_train_features(tr_read, subsample=200, seed=42)
+    assert len(legit_sub) == 200
+    for col in PROTECTED_COLS:
+        assert col not in legit_sub.columns
+
+    with pytest.raises(ValueError, match="protected columns"):
+        TabDDPMGenerator(num_timesteps=10, epochs=1, enable_gpu=False).fit(
+            tr_read.head(50), prep.schema_, seed=42
+        )
+
+    gen = TabDDPMGenerator(
+        num_timesteps=20,
+        epochs=3,
+        batch_size=32,
+        hidden_dims=(64, 64),
+        time_dim=32,
+        enable_gpu=False,
+        sample_batch_size=16,
+    )
+    gen.fit(fraud_df, prep.schema_, seed=42)
+    assert gen.last_loss_ is not None and np.isfinite(gen.last_loss_)
+    synth = gen.sample(25)
+    assert len(synth) == 25
+    assert list(synth.columns) == list(fraud_df.columns)
+    for col in fraud_df.columns:
+        assert synth[col].dtype == fraud_df[col].dtype
+    assert pass_rate(synth, prep.schema_) == 1.0
+
+    save_dir = tmp_path / "tabddpm_ckpt"
+    gen.save(save_dir)
+    loaded = TabDDPMGenerator.load(save_dir)
+    synth2 = loaded.sample(15)
+    assert len(synth2) == 15
+    assert list(synth2.columns) == list(fraud_df.columns)
+    assert pass_rate(synth2, prep.schema_) == 1.0

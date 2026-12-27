@@ -96,3 +96,9 @@ python scripts/verify_splits.py data/processed/train.parquet data/processed/val.
   * Quick smoke test: `python -m src.run_benchmark --smoke`
   * Full V1 run: `python -m src.run_benchmark`
   * View MLflow UI: `mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db`
+* **Version 2 Full Benchmark (Phases 2.1–2.4):**
+  * **Phase 2.1:** `TVAEGenerator` (`sdv 2.2.1`, explicit metadata + `int64` rounding + `log1p`/`expm1` on `TransactionAmt`) and a self-contained PyTorch `TabDDPMGenerator` (`src/models/generators/tabddpm.py`, Gaussian + multinomial diffusion, cosine schedule, train-only `QuantileTransformer`).
+  * **Phase 2.2:** `src/evaluation/fidelity.py` (KS, std-normalized Wasserstein, category TVD, correlation-matrix delta, 5-fold Real-vs-Synthetic XGBoost AUC, and the real temporal **drift floor**).
+  * **Phase 2.3:** `src/evaluation/utility.py` (paired augmentation lift + TSTR with synthetic legitimate `50k` subsample and synthetic fraud, tuning/thresholding explicitly on real `val`, evaluated on real `test`).
+  * **Phase 2.4:** Distance-based black-box MIA added to `src/evaluation/privacy.py` with explicit threat model and balanced in-time (primary) + later-period (secondary) controls.
+  * Runner: `python -m src.run_benchmark_v2 --smoke` (or `--generators ctgan,tvae,tabddpm --seeds 42,100,2024 --components aug,fidelity,mia,tstr`). Reuses cached V1 CTGAN pools automatically.

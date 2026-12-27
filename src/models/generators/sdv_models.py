@@ -1,10 +1,11 @@
-"""SDV single-table generator wrappers (CTGAN for V1; TVAE added in Phase 2.1)."""
+"""SDV 2.x single-table generator wrappers: CTGAN (V1) and TVAE (V2)."""
 
 from __future__ import annotations
 
 import json
 import math
 import time
+from abc import abstractmethod
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,7 @@ import numpy as np
 import pandas as pd
 import torch
 from sdv.metadata import Metadata
-from sdv.single_table import CTGANSynthesizer
+from sdv.single_table import CTGANSynthesizer, TVAESynthesizer
 from sdv.utils import load_synthesizer
 
 from src.config import (
@@ -24,6 +25,13 @@ from src.config import (
     CTGAN_PAC,
     PROTECTED_COLS,
     TARGET_COL,
+    TVAE_BATCH_SIZE,
+    TVAE_COMPRESS_DIMS,
+    TVAE_DECOMPRESS_DIMS,
+    TVAE_EMBEDDING_DIM,
+    TVAE_EPOCHS,
+    TVAE_LOG_TRANSFORM_COLS,
+    TVAE_LOSS_FACTOR,
 )
 from src.models.generators.base import (
     BaseGenerator,
@@ -46,6 +54,14 @@ def resolve_ctgan_batch_size(n_rows: int, requested_batch_size: int, pac: int) -
     if clamped < step:
         clamped = step
     return int(clamped)
+
+
+def resolve_even_batch_size(n_rows: int, requested_batch_size: int) -> int:
+    """Clamp batch_size to be even and <= ``n_rows`` (minimum 2)."""
+    if n_rows < 2:
+        raise ValueError(f"Need at least 2 rows for TVAE, got {n_rows}.")
+    capped = min(int(requested_batch_size), int(n_rows))
+    return int(max(2, (capped // 2) * 2))
 
 
 def build_sdv_metadata(cols_schema: dict[str, dict[str, Any]], columns: list[str]) -> Metadata:
@@ -74,40 +90,48 @@ def extract_fraud_train_features(
     return fraud.drop(columns=drop_cols).reset_index(drop=True)
 
 
-class CTGANGenerator(BaseGenerator):
-    """SDV 2.x CTGANSynthesizer wrapper implementing BaseGenerator.
+def extract_legit_train_features(
+    readable_train_df: pd.DataFrame,
+    subsample: int | None = None,
+    seed: int = 42,
+    target_col: str = TARGET_COL,
+    protected_cols: tuple[str, ...] = PROTECTED_COLS,
+) -> pd.DataFrame:
+    """Return readable legitimate-only feature rows (optionally seeded subsample for TSTR)."""
+    if target_col not in readable_train_df.columns:
+        raise ValueError(f"Missing target column '{target_col}'.")
+    legit = readable_train_df.loc[readable_train_df[target_col] == 0]
+    drop_cols = [c for c in protected_cols if c in legit.columns]
+    out = legit.drop(columns=drop_cols).reset_index(drop=True)
+    if subsample is not None and len(out) > int(subsample):
+        rng = np.random.default_rng(int(seed))
+        idx = np.sort(rng.choice(len(out), size=int(subsample), replace=False))
+        out = out.iloc[idx].reset_index(drop=True)
+    return out
 
-    - Expects **readable** fraud-only feature rows (no TransactionID, TransactionDT, isFraud).
-    - Builds SDV ``Metadata`` explicitly from ``schema.json``.
-    - Optionally applies ``log1p`` before fit and ``expm1`` after sample for heavily skewed
-      non-negative columns (default: ``("TransactionAmt",)``).
-    """
+
+class _BaseSDVGenerator(BaseGenerator):
+    """Shared SDV 2.2.1 preprocessing, explicit metadata, int64 rounding, and persistence."""
 
     def __init__(
         self,
-        epochs: int = CTGAN_EPOCHS,
-        batch_size: int = CTGAN_BATCH_SIZE,
-        pac: int = CTGAN_PAC,
-        generator_dim: tuple[int, ...] = CTGAN_GENERATOR_DIM,
-        discriminator_dim: tuple[int, ...] = CTGAN_DISCRIMINATOR_DIM,
-        enable_gpu: bool | None = None,
-        log_transform_cols: tuple[str, ...] = CTGAN_LOG_TRANSFORM_COLS,
-        enforce_min_max_values: bool = True,
-        enforce_rounding: bool = True,
-        verbose: bool = False,
+        epochs: int,
+        batch_size: int,
+        enable_gpu: bool | None,
+        log_transform_cols: tuple[str, ...],
+        enforce_min_max_values: bool,
+        enforce_rounding: bool,
+        verbose: bool,
     ) -> None:
         self.epochs = int(epochs)
         self.batch_size = int(batch_size)
-        self.pac = int(pac)
-        self.generator_dim = tuple(int(d) for d in generator_dim)
-        self.discriminator_dim = tuple(int(d) for d in discriminator_dim)
         self.enable_gpu = torch.cuda.is_available() if enable_gpu is None else bool(enable_gpu)
         self.log_transform_cols = tuple(log_transform_cols)
         self.enforce_min_max_values = bool(enforce_min_max_values)
         self.enforce_rounding = bool(enforce_rounding)
         self.verbose = bool(verbose)
 
-        self.synthesizer_: CTGANSynthesizer | None = None
+        self.synthesizer_: Any = None
         self.columns_: list[str] = []
         self.dtypes_: dict[str, str] = {}
         self.active_log_cols_: list[str] = []
@@ -118,14 +142,25 @@ class CTGANGenerator(BaseGenerator):
 
     def _check_fitted(self) -> None:
         if self.synthesizer_ is None:
-            raise RuntimeError("CTGANGenerator must be fitted or loaded before sampling/saving.")
+            raise RuntimeError(
+                f"{self.__class__.__name__} must be fitted or loaded before sampling/saving."
+            )
 
-    def fit(self, df: pd.DataFrame, schema: dict[str, Any], seed: int) -> "CTGANGenerator":
+    @abstractmethod
+    def _resolve_batch_size(self, n_rows: int) -> int: ...
+
+    @abstractmethod
+    def _build_synthesizer(self, metadata: Metadata, effective_batch_size: int) -> Any: ...
+
+    @abstractmethod
+    def _extra_meta(self) -> dict[str, Any]: ...
+
+    def fit(self, df: pd.DataFrame, schema: dict[str, Any], seed: int) -> "_BaseSDVGenerator":
         forbidden = [c for c in PROTECTED_COLS if c in df.columns]
         if forbidden:
             raise ValueError(
-                f"CTGANGenerator.fit must not receive protected columns {forbidden}; "
-                "use extract_fraud_train_features()."
+                f"{self.__class__.__name__}.fit must not receive protected columns {forbidden}; "
+                "use extract_fraud_train_features() / extract_legit_train_features()."
             )
 
         cols_schema = unwrap_columns_schema(schema)
@@ -137,9 +172,7 @@ class CTGANGenerator(BaseGenerator):
         self.seed_ = int(seed)
         self.columns_ = list(df.columns)
         self.dtypes_ = {col: str(df[col].dtype) for col in self.columns_}
-        self.effective_batch_size_ = resolve_ctgan_batch_size(
-            len(df), self.batch_size, self.pac
-        )
+        self.effective_batch_size_ = self._resolve_batch_size(len(df))
 
         train_frame = df.copy()
         self.active_log_cols_ = []
@@ -160,18 +193,7 @@ class CTGANGenerator(BaseGenerator):
                     train_frame[col] = np.rint(vals).astype("int64")
 
         metadata = build_sdv_metadata(cols_schema, self.columns_)
-        self.synthesizer_ = CTGANSynthesizer(
-            metadata=metadata,
-            enforce_min_max_values=self.enforce_min_max_values,
-            enforce_rounding=self.enforce_rounding,
-            generator_dim=self.generator_dim,
-            discriminator_dim=self.discriminator_dim,
-            batch_size=self.effective_batch_size_,
-            epochs=self.epochs,
-            pac=self.pac,
-            verbose=self.verbose,
-            enable_gpu=self.enable_gpu,
-        )
+        self.synthesizer_ = self._build_synthesizer(metadata, self.effective_batch_size_)
 
         use_cuda_stats = self.enable_gpu and torch.cuda.is_available()
         if use_cuda_stats:
@@ -203,7 +225,6 @@ class CTGANGenerator(BaseGenerator):
             vals = np.expm1(synth[col].to_numpy(dtype="float64"))
             synth[col] = np.clip(vals, 0.0, None)
 
-        # Restore training dtypes cleanly.
         for col, dtype_str in self.dtypes_.items():
             if dtype_str in ("object", "string", "str"):
                 synth[col] = synth[col].astype("object")
@@ -216,18 +237,12 @@ class CTGANGenerator(BaseGenerator):
         self._check_fitted()
         out_dir = Path(path)
         out_dir.mkdir(parents=True, exist_ok=True)
-
-        model_path = out_dir / "sdv_model.pkl"
-        self.synthesizer_.save(filepath=str(model_path))
-
+        self.synthesizer_.save(filepath=str(out_dir / "sdv_model.pkl"))
         meta = {
             "class": self.__class__.__name__,
             "epochs": self.epochs,
             "batch_size": self.batch_size,
             "effective_batch_size": self.effective_batch_size_,
-            "pac": self.pac,
-            "generator_dim": list(self.generator_dim),
-            "discriminator_dim": list(self.discriminator_dim),
             "enable_gpu": self.enable_gpu,
             "log_transform_cols": list(self.log_transform_cols),
             "active_log_cols": list(self.active_log_cols_),
@@ -238,9 +253,74 @@ class CTGANGenerator(BaseGenerator):
             "seed": self.seed_,
             "fit_time_sec": self.fit_time_sec_,
             "peak_vram_mb": self.peak_vram_mb_,
+            **self._extra_meta(),
         }
         (out_dir / "wrapper_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         return out_dir
+
+    def _restore_common_meta(self, meta: dict[str, Any], in_dir: Path) -> None:
+        self.synthesizer_ = load_synthesizer(filepath=str(in_dir / "sdv_model.pkl"))
+        self.columns_ = list(meta["columns"])
+        self.dtypes_ = dict(meta["dtypes"])
+        self.active_log_cols_ = list(meta["active_log_cols"])
+        self.effective_batch_size_ = int(meta["effective_batch_size"])
+        self.seed_ = meta["seed"]
+        self.fit_time_sec_ = float(meta["fit_time_sec"])
+        self.peak_vram_mb_ = meta["peak_vram_mb"]
+
+
+class CTGANGenerator(_BaseSDVGenerator):
+    """SDV 2.2.1 CTGANSynthesizer wrapper (V1)."""
+
+    def __init__(
+        self,
+        epochs: int = CTGAN_EPOCHS,
+        batch_size: int = CTGAN_BATCH_SIZE,
+        pac: int = CTGAN_PAC,
+        generator_dim: tuple[int, ...] = CTGAN_GENERATOR_DIM,
+        discriminator_dim: tuple[int, ...] = CTGAN_DISCRIMINATOR_DIM,
+        enable_gpu: bool | None = None,
+        log_transform_cols: tuple[str, ...] = CTGAN_LOG_TRANSFORM_COLS,
+        enforce_min_max_values: bool = True,
+        enforce_rounding: bool = True,
+        verbose: bool = False,
+    ) -> None:
+        super().__init__(
+            epochs=epochs,
+            batch_size=batch_size,
+            enable_gpu=enable_gpu,
+            log_transform_cols=log_transform_cols,
+            enforce_min_max_values=enforce_min_max_values,
+            enforce_rounding=enforce_rounding,
+            verbose=verbose,
+        )
+        self.pac = int(pac)
+        self.generator_dim = tuple(int(d) for d in generator_dim)
+        self.discriminator_dim = tuple(int(d) for d in discriminator_dim)
+
+    def _resolve_batch_size(self, n_rows: int) -> int:
+        return resolve_ctgan_batch_size(n_rows, self.batch_size, self.pac)
+
+    def _build_synthesizer(self, metadata: Metadata, effective_batch_size: int) -> CTGANSynthesizer:
+        return CTGANSynthesizer(
+            metadata=metadata,
+            enforce_min_max_values=self.enforce_min_max_values,
+            enforce_rounding=self.enforce_rounding,
+            generator_dim=self.generator_dim,
+            discriminator_dim=self.discriminator_dim,
+            batch_size=effective_batch_size,
+            epochs=self.epochs,
+            pac=self.pac,
+            verbose=self.verbose,
+            enable_gpu=self.enable_gpu,
+        )
+
+    def _extra_meta(self) -> dict[str, Any]:
+        return {
+            "pac": self.pac,
+            "generator_dim": list(self.generator_dim),
+            "discriminator_dim": list(self.discriminator_dim),
+        }
 
     @classmethod
     def load(cls, path: str | Path) -> "CTGANGenerator":
@@ -257,12 +337,82 @@ class CTGANGenerator(BaseGenerator):
             enforce_min_max_values=meta["enforce_min_max_values"],
             enforce_rounding=meta["enforce_rounding"],
         )
-        gen.synthesizer_ = load_synthesizer(filepath=str(in_dir / "sdv_model.pkl"))
-        gen.columns_ = list(meta["columns"])
-        gen.dtypes_ = dict(meta["dtypes"])
-        gen.active_log_cols_ = list(meta["active_log_cols"])
-        gen.effective_batch_size_ = int(meta["effective_batch_size"])
-        gen.seed_ = meta["seed"]
-        gen.fit_time_sec_ = float(meta["fit_time_sec"])
-        gen.peak_vram_mb_ = meta["peak_vram_mb"]
+        gen._restore_common_meta(meta, in_dir)
+        return gen
+
+
+class TVAEGenerator(_BaseSDVGenerator):
+    """SDV 2.2.1 TVAESynthesizer wrapper (V2, Phase 2.1)."""
+
+    def __init__(
+        self,
+        epochs: int = TVAE_EPOCHS,
+        batch_size: int = TVAE_BATCH_SIZE,
+        embedding_dim: int = TVAE_EMBEDDING_DIM,
+        compress_dims: tuple[int, ...] = TVAE_COMPRESS_DIMS,
+        decompress_dims: tuple[int, ...] = TVAE_DECOMPRESS_DIMS,
+        loss_factor: int = TVAE_LOSS_FACTOR,
+        enable_gpu: bool | None = None,
+        log_transform_cols: tuple[str, ...] = TVAE_LOG_TRANSFORM_COLS,
+        enforce_min_max_values: bool = True,
+        enforce_rounding: bool = True,
+        verbose: bool = False,
+    ) -> None:
+        super().__init__(
+            epochs=epochs,
+            batch_size=batch_size,
+            enable_gpu=enable_gpu,
+            log_transform_cols=log_transform_cols,
+            enforce_min_max_values=enforce_min_max_values,
+            enforce_rounding=enforce_rounding,
+            verbose=verbose,
+        )
+        self.embedding_dim = int(embedding_dim)
+        self.compress_dims = tuple(int(d) for d in compress_dims)
+        self.decompress_dims = tuple(int(d) for d in decompress_dims)
+        self.loss_factor = int(loss_factor)
+
+    def _resolve_batch_size(self, n_rows: int) -> int:
+        return resolve_even_batch_size(n_rows, self.batch_size)
+
+    def _build_synthesizer(self, metadata: Metadata, effective_batch_size: int) -> TVAESynthesizer:
+        return TVAESynthesizer(
+            metadata=metadata,
+            enforce_min_max_values=self.enforce_min_max_values,
+            enforce_rounding=self.enforce_rounding,
+            embedding_dim=self.embedding_dim,
+            compress_dims=self.compress_dims,
+            decompress_dims=self.decompress_dims,
+            batch_size=effective_batch_size,
+            epochs=self.epochs,
+            loss_factor=self.loss_factor,
+            verbose=self.verbose,
+            enable_gpu=self.enable_gpu,
+        )
+
+    def _extra_meta(self) -> dict[str, Any]:
+        return {
+            "embedding_dim": self.embedding_dim,
+            "compress_dims": list(self.compress_dims),
+            "decompress_dims": list(self.decompress_dims),
+            "loss_factor": self.loss_factor,
+        }
+
+    @classmethod
+    def load(cls, path: str | Path) -> "TVAEGenerator":
+        in_dir = Path(path)
+        meta = json.loads((in_dir / "wrapper_meta.json").read_text(encoding="utf-8"))
+        gen = cls(
+            epochs=meta["epochs"],
+            batch_size=meta["batch_size"],
+            embedding_dim=meta["embedding_dim"],
+            compress_dims=tuple(meta["compress_dims"]),
+            decompress_dims=tuple(meta["decompress_dims"]),
+            loss_factor=meta["loss_factor"],
+            enable_gpu=meta["enable_gpu"],
+            log_transform_cols=tuple(meta["log_transform_cols"]),
+            enforce_min_max_values=meta["enforce_min_max_values"],
+            enforce_rounding=meta["enforce_rounding"],
+        )
+        gen._restore_common_meta(meta, in_dir)
         return gen
