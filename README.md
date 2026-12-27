@@ -1,104 +1,192 @@
-# Synthetic Fraud Data Generator (IEEE-CIS, V1)
+# Synfra — Privacy-Preserving Synthetic Fraud Data Generator
 
-End-to-end, temporally evaluated pipeline for benchmarking synthetic tabular fraud generation (CTGAN, TVAE, TabDDPM) against classical imbalance techniques (class weights, SMOTE) on the IEEE-CIS Fraud Detection dataset.
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![PyTorch CUDA](https://img.shields.io/badge/PyTorch-CUDA%2013.2-EE4C2C?logo=pytorch&logoColor=white)
+![XGBoost GPU](https://img.shields.io/badge/XGBoost-3.5%20GPU-189AB4)
+![SDV 2.2](https://img.shields.io/badge/SDV-2.2.1-4B8BBE)
+![FastAPI](https://img.shields.io/badge/FastAPI-V3%20API-009688?logo=fastapi&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-Dashboard-FF4B4B?logo=streamlit&logoColor=white)
+![Tests](https://img.shields.io/badge/pytest-38%2F38%20passing-2EA44F)
 
-> **Privacy disclaimer:** Empirical privacy metrics (DCR, MIA) only measure memorization risk against specific attacks. Do **not** claim DPDP, GDPR, or "anonymous/private" data compliance for outputs of this pipeline.
+End-to-end, temporally evaluated benchmark and local audit platform for **synthetic tabular fraud generation** on the **IEEE-CIS Fraud Detection** dataset (`590,540` transactions, `3.38%–3.90%` fraud). Synfra rigorously tests whether deep generative models (**CTGAN**, **TVAE**, **TabDDPM**) outperform classical imbalance methods (**No Resampling**, **Class Weights**, **SMOTENC**) under strict chronological splits, equal-budget tuning, validation-only thresholding, real temporal drift floors, and empirical memorization audits (**DCR** + black-box distance-based **MIA**).
 
-## Repository Layout (V1 — Phase 1.1 complete)
+> **Privacy & Compliance Disclaimer:** Empirical metrics (`DCR`, `MIA`) measure memorization risk against **specific attacks only**. This project does **not** implement formal Differential Privacy (`DP-SGD` / `DP-CTGAN`), and its outputs must **not** be labeled DPDP compliant, GDPR compliant, anonymous, or mathematically guaranteed private.
 
-```text
-data/                    # Excluded from git (Kaggle competition rules)
-  raw/                   # train_transaction.csv & train_identity.csv
-  processed/             # train/val/test.parquet, *_encoded.parquet, schema.json
-  synthetic/             # Reserved for Phase 1.3+
-scripts/
-  download_and_prepare.py
-  verify_splits.py
-src/
-  config.py
-  data_pipeline/
-    loader.py
-    preprocessor.py
-  models/generators/     # Reserved for Phases 1.2+
-  evaluation/            # Reserved for Phases 1.3+
-tests/
-  test_data_pipeline.py
+---
+
+## Documentation & Artifacts
+
+| Document | Description |
+| :--- | :--- |
+| **[Evaluation_Report.md](Evaluation_Report.md)** | Full V1–V3 research evaluation report with math definitions, all `16` figures, root-cause diagnostics, and per-seed appendices |
+| **[System_Architecture.md](System_Architecture.md)** | Complete architecture specification with `7` Mermaid diagrams, module map, REST API contract, security controls, and test map |
+| **[reports/audit_report_v1_v2.html](reports/audit_report_v1_v2.html)** | Self-contained HTML audit report with embedded base64 plots and disclaimers |
+| **[reports/figures/README.md](reports/figures/README.md)** | Complete 16-figure visual gallery & index |
+| **[reports/tables/](reports/tables/)** | Publication-ready `master_leaderboard.{csv,md,tex}`, `paired_win_loss_table.{csv,md}`, and `model_card_reproducibility.{csv,md}` |
+| **[reports/v1_research_report.md](reports/v1_research_report.md)** / **[v2_research_report.md](reports/v2_research_report.md)** | Milestone reports for Version 1 (MVP) and Version 2 (Full Benchmark) |
+
+---
+
+## Headline Empirical Results
+
+All metrics are **`mean ± std` (`ddof=1`) across 3 seeds `[42, 100, 2024]`** on the untouched newest chronological `test` split (`118,108` rows, `3.4409%` fraud), using GPU XGBoost (`25` Optuna trials/cell, early stopping & thresholds on real `val` only).
+
+| Method | Role / Finding | Aug PR-AUC | Lift vs `none` | TSTR PR-AUC (`51,751` rows) | Corr MAE ↓ | C2ST AUC ↓ | DCR In-Time | MIA In-Time |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`smotenc_0.5x`** | **Best real-data augmentation** | **`0.4983 ± 0.0017`** | **`+0.0109`** (`3/3`) | — | — | — | `0.5988*` | — |
+| `none` | Raw training reference (TRTR) | `0.4873 ± 0.0066` | `0.0000` | — | — | — | — | — |
+| `class_weights` | Fixed `spw = 28.56` | `0.4658 ± 0.0014` | `-0.0216` (`0/3`) | — | — | — | — | — |
+| `ctgan_0.5x` | SDV `2.2.1` GAN (`~315s` fraud / `~1,410s` legit) | `0.4740 ± 0.0061` | `-0.0133` (`0/3`) | `0.2462 ± 0.0519` (`50.4%`) | `0.1114` | `1.0000` | `0.5032` | `0.5026` |
+| `tvae_0.5x` | SDV `2.2.1` VAE (`~423s` fraud / `~1,983s` legit) | `0.4766 ± 0.0063` | `-0.0107` (`0/3`) | `0.2268 ± 0.0260` (`46.6%`) | `0.0772` | `0.9999` | `0.4897` | `0.5001` |
+| **`tabddpm_0.5x`** | **Best standalone synthetic (TSTR & fidelity)** | `0.4763 ± 0.0060` | `-0.0110` (`0/3`) | **`0.3905 ± 0.0205` (`80.1%`)** | **`0.0665`** | **`0.9833`** | `0.5191` | `0.5041` |
+| *Real Drift Floor* | *`train` vs. `later` real fraud* | — | — | — | *`0.0679`* | *`0.8597`* | — | — |
+
+*\*`SMOTENC` DCR (`0.5988` in-time, `0.8640` later, `exact_match=0.0030`) is a single-seed (`seed=42`) positive control.*
+
+### Key Takeaways
+
+- **For maximizing fraud detection with full real data:** Use **`SMOTENC (0.5×)`** (`0.4983` PR-AUC, `3/3` wins). Unconditional deep generators did not beat raw training when augmenting `11,988` real fraud rows.
+- **For standalone synthetic data replacement (TSTR):** **`TabDDPM`** decisively wins at **`0.3905` PR-AUC (`80.1%` of full-354k TRTR)**, matches the real temporal drift floor on joint correlations (`Corr MAE = 0.0665` vs. `0.0679`), runs **`4.6×–6.5×` faster** (`66s` fraud / `306s` legit on RTX 3050 `4 GB`), and uses **`26.2 MB` VRAM**.
+- **Empirical privacy:** Zero DCR memorization flags (`0/3` seeds) and near-random black-box MIA AUCs (`0.5001–0.5041`) with `0.0000` exact matches across all generators. *(AUC near `0.50` is not a privacy guarantee.)*
+
+| Augmentation Utility (V1 + V2) | Fidelity vs. Real Drift Floor | Standalone TSTR vs. TRTR |
+| :---: | :---: | :---: |
+| ![Augmentation PR-AUC](reports/figures/01_augmentation_pr_auc.png) | ![Fidelity vs Drift Floor](reports/figures/04_fidelity_vs_drift_floor.png) | ![TSTR vs TRTR](reports/figures/06_tstr_vs_trtr.png) |
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    RAW["IEEE-CIS Raw CSVs<br/>(train_transaction + identity)"] --> DP["Chronological Pipeline<br/>PyArrow load, strict &lt; split,<br/>50 train-selected features"]
+    DP --> ML["Modeling &amp; Evaluation (src/)<br/>SMOTENC, CTGAN, TVAE, TabDDPM<br/>GPU XGBoost + Optuna (25 trials)<br/>Fidelity, TSTR, DCR, MIA"]
+    ML --> STORE["Parquet Caches, MLflow SQLite,<br/>16 PNGs, Tables &amp; HTML Report"]
+    ML --> API["FastAPI Backend (api/)<br/>Single-worker FIFO Queue<br/>127.0.0.1:8000 (no auth)"]
+    STORE --> API
+    API -- "HTTP only (API_URL)" --> UI["Streamlit Dashboard (ui/)<br/>Results | Fidelity | Utility<br/>Privacy | Downloads"]
 ```
 
-## Setup (Python 3.12 recommended)
+---
 
-Activate `.venv` and install dependencies:
+## Repository Layout
+
+```text
+Synfra/
+├── api/                          # FastAPI backend (main.py, schemas.py, tasks.py)
+├── ui/                           # Streamlit 5-tab dashboard (app.py, API_URL client only)
+├── src/
+│   ├── config.py                 # Paths, seeds, split fractions, GPU-sized defaults
+│   ├── generation_service.py     # Shared cache-or-live-train service for FastAPI
+│   ├── run_benchmark.py          # V1 multi-seed benchmark runner (24 cells, MLflow)
+│   ├── run_benchmark_v2.py       # V2 runner (aug, fidelity, mia, tstr, MLflow)
+│   ├── data_pipeline/            # loader.py (PyArrow, strict < split), preprocessor.py
+│   ├── models/                   # classifiers.py (GPU XGBoost), classical.py, generators/
+│   └── evaluation/               # sanity, metrics, fidelity, utility, privacy, report_generator
+├── scripts/                      # Kaggle download, verify_splits, visual/curve generators
+├── tests/                        # 8 pytest modules (38/38 passing, no Kaggle/GPU required)
+├── reports/                      # V1/V2 reports, audit_report_v1_v2.html, figures/, tables/
+├── utils/logger.py               # Shared stdout + daily file logger (logs/)
+├── data/                         # Excluded from git (raw, processed, synthetic, api_jobs)
+├── mlruns/                       # Excluded from git (local SQLite MLflow DB)
+├── Evaluation_Report.md          # Unified research evaluation report
+├── System_Architecture.md        # Detailed system architecture documentation
+└── requirements.txt              # Python dependencies
+```
+
+---
+
+## Quickstart
+
+### 1. Environment Setup (Python 3.12)
 
 ```powershell
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-*(After confirming a working install, pin exact versions for reproducibility.)*
+*(Note: `weasyprint` is optional and commented out in `requirements.txt` for Windows compatibility. When GTK/Pango system libraries are absent, `report_generator.py` falls back cleanly to self-contained HTML and reports PDF export as unavailable.)*
 
-## Phase 1.1 Usage
-
-1. Run unit & anti-leakage tests (no Kaggle data required):
+### 2. Run Test Suite (No Kaggle Data or GPU Needed)
 
 ```powershell
-pytest tests/test_data_pipeline.py -v
+.\.venv\Scripts\python.exe -m pytest tests/ -v
 ```
 
-2. Smoke-test the full pipeline + split verification on the synthetic fixture:
+### 3. Prepare Data (Phase 1.1)
 
 ```powershell
+# Smoke-test end-to-end on the synthetic fixture
 python scripts/download_and_prepare.py --fixture
-```
 
-3. Download IEEE-CIS train CSVs from Kaggle (requires accepted rules & Kaggle API credentials), run chronological splitting + preprocessing, and verify splits:
-
-```powershell
+# Download from Kaggle (requires KAGGLE_API_TOKEN in .env and accepted rules)
 python scripts/download_and_prepare.py
-```
 
-If you placed `train_transaction.csv` and `train_identity.csv` manually in `data/raw/`, run:
-
-```powershell
+# Or process manually placed CSVs in data/raw/
 python scripts/download_and_prepare.py --skip-download
-```
 
-To verify splits directly:
-
-```powershell
+# Standalone chronological split verification
 python scripts/verify_splits.py data/processed/train.parquet data/processed/val.parquet data/processed/test.parquet
 ```
 
-## Deviations & Additions Beyond Plan / Skills
+### 4. Run Benchmarks & Visuals (V1 & V2)
 
-* **Near-duplicate `V*` correlation deduplication (train-only):** When filling up to 50 features using train-only LightGBM gain, any candidate `V` feature with `|correlation| > 0.95` (pairwise complete Pearson correlation on `train`) against an already-selected numeric feature is skipped and recorded in `schema.json` under `meta.corr_skipped`.
-* **Fixed deterministic feature selection:** Feature ranking uses deterministic XGBoost `total_gain` (`seed=42`, `tree_method="hist"`, `device="cpu"`, `nthread=1`) fit strictly on `train` once. All three benchmark seeds (`[42, 100, 2024]`) share the same saved feature list. *(Note: if `data/processed/schema.json` was generated prior to replacing LightGBM with XGBoost, re-run `python scripts/download_and_prepare.py --skip-download` only if you want to regenerate it with XGBoost.)*
-* **Strict `<` chronological split with boundary tie routing:** Splits cut on `TransactionDT` values (`train < val_start_dt <= val < test_start_dt <= test`). Rows sharing a boundary timestamp go to the later split, and actual row proportions are reported alongside target `(0.60, 0.20, 0.20)` fractions.
-* **Frequency encoding rules for `card1`, `card2`, `addr1`:** Fit on `train` only using normalized frequencies. Missing values are counted as their own level (`"__missing__"`) rather than median-imputed first, unseen values in `val`/`test` map to `0.0`, and `schema.json` marks these columns `integer: false`.
-* **Protected integer columns during downcasting:** `TransactionID`, `TransactionDT`, and `isFraud` are excluded from numeric downcasting and are never converted to floats.
-* **Dual parquet outputs:**
-  * `data/processed/{train,val,test}.parquet` — readable view for generators and fidelity checks (`card1`/`card2`/`addr1` frequency-encoded as floats; other categoricals kept as strings with `"__missing__"` / `"__unknown__"` sentinels; other numerics train-median imputed).
-  * `data/processed/{train,val,test}_encoded.parquet` — classifier-ready view derived from the readable frame with remaining categoricals ordinal-encoded (train-only mapping; unseen mapped to `len(train_categories)`), preserving the exact same 30–50 feature columns.
-* **Missing-value indicators budget:** Disabled by default (`ADD_MISSING_INDICATORS = False`); when enabled, any indicators count strictly toward the 50-feature maximum.
-* **SMOTENC instead of plain SMOTE (Phase 1.2):** Because 5 categorical columns remain (`ProductCD`, `card4`, `card6`, `P_emaildomain`, `R_emaildomain`), `src/models/classical.py` uses `SMOTENC` on `train` only so interpolation does not invent invalid category codes. Ratio `r ∈ {0.5, 1.0, 2.0}` means `round(r * n_fraud)` **new** synthetic fraud rows (matching generators), equivalent to `sampling_strategy = (n_fraud * (1 + r)) / n_legit`.
-* **Fixed `scale_pos_weight`, GPU XGBoost & val-only metrics (Phase 1.2):** Replaced LightGBM with GPU XGBoost (`tree_method="hist"`, `device="cuda"`, `enable_categorical=True`, reusing `xgb.DMatrix` across Optuna trials to eliminate repeated CPU→GPU copies). `scale_pos_weight` is fixed at `n_neg / n_pos` for Class Weights (`1.0` otherwise) and is not tuned by Optuna. Every method uses the same XGBoost search space, `TPESampler(seed=seed)`, `N_TRIALS=25`, and early stopping on real `val` `aucpr`. Thresholds are calibrated on `val` only; `test_precision_p50` / `test_precision_p80` are reported alongside `recall_at_p50` / `recall_at_p80`, and unreachable target precision on `val` is reported as `None`/`NA` (not `0`).
-* **CTGAN & domain sanity checks (Phase 1.3):**
-  * `CTGANGenerator` (`sdv 2.2.1`) trains strictly on readable `train` fraud rows (excluding `TransactionID`, `TransactionDT`, `isFraud`) with explicit `Metadata` built from `schema.json` and `enable_gpu=True` when CUDA is available.
-  * Defaults sized for a 4 GB VRAM GPU (`CTGAN_BATCH_SIZE=1000`, `CTGAN_PAC=10`, `CTGAN_EPOCHS=300`, `generator_dim=(256, 256)`, `discriminator_dim=(256, 256)`). Measured on RTX 3050 4 GB (`11,988` fraud rows): `bs=250` → `4.69s/ep` (`51.7 MB`), `bs=500` → `2.24s/ep` (`59.0 MB`, ~11.7 min/300 ep), `bs=1000` → `1.09s/ep` (`78.4 MB`, ~6.0 min/300 ep). TF32 matmul and `cudnn.benchmark` are enabled when CUDA is available.
-  * Applies `log1p`/`expm1` to `TransactionAmt` by default to reduce heavy right-skew before CTGAN's mode-specific normalization.
-  * Train once per `(generator, seed)` and draw nested slices (`0.5x ⊂ 1.0x ⊂ 2.0x`). Always record **pre-filter** sanity pass rate; note SDV enforces min/max and rounding by default, so a high pass rate is expected and is weak evidence on its own.
-  * **Licence note:** Review SDV's licence terms before deploying V3.
-* **DCR privacy audit (Phase 1.4, Option A):**
-  * Gower-style Distance to Closest Record (`src/evaluation/privacy.py`) compares equal-sized `members` and `control` reference sets (`repeats=3`) and reports `median`, `p5`, `share_closer_to_members`, and `exact_match_rate`.
-  * **Option A:** Benchmark utility generators train on **100%** of `train` fraud (fair comparison against `SMOTENC`/Class Weights). Privacy audits additionally run a dedicated **85/15** split of `train`-period fraud so memorization is separated from temporal drift via an **in-time control** (heuristic flag at `share_closer_to_members > 0.60`), alongside the **later-period** (`val`/`test`) control.
-  * *Wording rule:* DCR only measures empirical memorization risk against this specific distance test — never label outputs "safe", "anonymous", "DPDP compliant", or "GDPR compliant".
-* **V1 Benchmark runner & MLflow tracking (Phase 1.5):**
-  * `python -m src.run_benchmark` runs all 24 V1 cells (`none`, `class_weights`, `smotenc` `0.5x/1x/2x`, `ctgan` `0.5x/1x/2x` × 3 seeds), logs everything via `utils/logger.py`, caches each cell JSON (with config hash) for crash resume, trains CTGAN once per seed with nested ratio slices, runs the Option A 85/15 DCR audit per seed, logs params & metrics to local SQLite MLflow (`mlruns/mlflow.db`, disable with `--no-mlflow`), and outputs CSV + Markdown tables (`mean ± std`, `ddof=1`).
-  * Quick smoke test: `python -m src.run_benchmark --smoke`
-  * Full V1 run: `python -m src.run_benchmark`
-  * View MLflow UI: `mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db`
-* **Version 2 Full Benchmark (Phases 2.1–2.4):**
-  * **Phase 2.1:** `TVAEGenerator` (`sdv 2.2.1`, explicit metadata + `int64` rounding + `log1p`/`expm1` on `TransactionAmt`) and a self-contained PyTorch `TabDDPMGenerator` (`src/models/generators/tabddpm.py`, Gaussian + multinomial diffusion, cosine schedule, train-only `QuantileTransformer`).
-  * **Phase 2.2:** `src/evaluation/fidelity.py` (KS, std-normalized Wasserstein, category TVD, correlation-matrix delta, 5-fold Real-vs-Synthetic XGBoost AUC, and the real temporal **drift floor**).
-  * **Phase 2.3:** `src/evaluation/utility.py` (paired augmentation lift + TSTR with synthetic legitimate `50k` subsample and synthetic fraud, tuning/thresholding explicitly on real `val`, evaluated on real `test`).
-  * **Phase 2.4:** Distance-based black-box MIA added to `src/evaluation/privacy.py` with explicit threat model and balanced in-time (primary) + later-period (secondary) controls.
-  * Runner: `python -m src.run_benchmark_v2 --smoke` (or `--generators ctgan,tvae,tabddpm --seeds 42,100,2024 --components aug,fidelity,mia,tstr`). Reuses cached V1 CTGAN pools automatically.
+```powershell
+# V1 benchmark (none, class_weights, smotenc, ctgan × 3 seeds)
+python -m src.run_benchmark --smoke     # quick check
+python -m src.run_benchmark             # full 24-cell run
+
+# V2 benchmark (ctgan, tvae, tabddpm × aug, fidelity, mia, tstr)
+python -m src.run_benchmark_v2 --smoke
+python -m src.run_benchmark_v2 --generators ctgan,tvae,tabddpm --seeds 42,100,2024 --components aug,fidelity,mia,tstr
+
+# Regenerate visuals, tables, and self-contained HTML audit report
+python scripts/generate_visuals.py
+python scripts/generate_extended_visuals.py
+python scripts/generate_curves.py
+python -m src.evaluation.report_generator
+
+# Inspect local SQLite MLflow tracking UI
+mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db
+```
+
+### 5. Launch Local App (V3 — FastAPI + Streamlit)
+
+Open two terminals:
+
+```powershell
+# Terminal 1 — FastAPI backend (binds to 127.0.0.1:8000, no auth)
+.\.venv\Scripts\python.exe -m api.main
+
+# Terminal 2 — Streamlit dashboard (talks only to API_URL)
+$env:API_URL="http://127.0.0.1:8000"
+.\.venv\Scripts\streamlit.exe run ui/app.py
+```
+
+**Core API endpoints:**
+- `POST /api/v1/generate` — `{generator: CTGAN|TVAE|TabDDPM, ratio: 0.5|1|2, seed, force_retrain}` → `202` + UUID `job_id` *(reuses cached V1/V2 pools when available)*
+- `GET /api/v1/status/{job_id}` — `queued | running | done | failed` + metrics JSON *(disk-persisted)*
+- `GET /api/v1/download/{job_id}/csv` & `/report` — `404` unknown/invalid UUID, `409` not ready *(HTML fallback if PDF unavailable)*
+- `GET /api/v1/health`, `GET /api/v1/jobs`, `GET /api/v1/benchmark/summary`, `GET /api/v1/benchmark/figures/{filename}`
+
+---
+
+## Key Methodological Decisions & Deviations
+
+- **Strict `<` chronological split with boundary tie routing:** `train` (`354,324`, `60.00%`) `< val_start_dt <= val` (`118,108`, `20.00%`) `< test_start_dt <= test` (`118,108`, `20.00%`); identical timestamps never straddle splits.
+- **Train-only 50-feature schema & correlation dedup:** Drops `>80%` missingness (`74` cols) and constants (`V107`), ranks `V*` by train-only gain (`seed=42`, skipping `|corr| > 0.95` duplicates), and freezes the list across all seeds. *(`data/processed/schema.json` was generated with LightGBM gain prior to migrating the codebase to GPU XGBoost and left frozen for fair cross-version comparison.)*
+- **Frequency encoding & dual Parquet views:** `card1`, `card2`, `addr1` are train-only normalized-frequency encoded (missing as `"__missing__"`, unseen=`0.0`, `integer: false`). Readable `*.parquet` files feed generators/fidelity/privacy; ordinal `*_encoded.parquet` files feed classifiers. Protected integer ID/DT/label columns are never float-downcast.
+- **Exact-count `SMOTENC` & GPU XGBoost:** Uses `SMOTENC` for mixed numeric/categorical data with exact new-row counts `round(r × n_fraud)`, fixed `scale_pos_weight = n_neg / n_pos` for `class_weights`, and reusable `xgb.DMatrix` buffers across `25` Optuna trials/cell.
+- **SDV `2.2.1` & 4 GB GPU sizing:** Explicit metadata, `int64` casting for whole-number columns, `log1p`/`expm1` on `TransactionAmt`, nested ratio slices (`0.5× ⊂ 1× ⊂ 2×`), and pre-filter sanity logging. Self-contained PyTorch `TabDDPM` uses Gaussian + multinomial diffusion with cosine schedule and train-only `QuantileTransformer`.
+- **Option A DCR & black-box MIA:** Utility generators train on `100%` of `train` fraud; privacy audits run a separate `85/15` split (`in_time_control`) alongside `later_control` (`val + test`). MIA scales features strictly on the released synthetic dataset and documents an explicit threat model.
+- **Local-only V3 serving:** Single-worker FIFO queue prevents concurrent GPU OOMs; `RLock` + retry handles Windows `os.replace` sharing contention; Jinja2 `autoescape=True` and UUID/filename allowlisting protect HTTP/report boundaries.
+
+---
+
+## Scope, Legal & Licensing Notes
+
+- **Out of scope (V1–V3):** Formal Differential Privacy (`DP-SGD` / `DP-CTGAN`), arbitrary user-uploaded CSV schemas, authentication/TLS, and container deployment.
+- **Security:** API binds to `127.0.0.1:8000` by default with no auth — do not expose publicly without adding authentication and TLS.
+- **Kaggle rules:** Do not publish or redistribute synthetic rows derived from IEEE-CIS without checking the Kaggle competition rules.
+- **SDV license:** Review SDV's license terms before deploying or commercializing `CTGAN`/`TVAE` components.
