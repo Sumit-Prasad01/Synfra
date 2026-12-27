@@ -8,7 +8,7 @@
 ![Streamlit](https://img.shields.io/badge/Streamlit-Dashboard-FF4B4B?logo=streamlit&logoColor=white)
 ![Tests](https://img.shields.io/badge/pytest-38%2F38%20passing-2EA44F)
 
-End-to-end, temporally evaluated benchmark and local audit platform for **synthetic tabular fraud generation** on the **IEEE-CIS Fraud Detection** dataset (`590,540` transactions, `3.38%–3.90%` fraud). Synfra rigorously tests whether deep generative models (**CTGAN**, **TVAE**, **TabDDPM**) outperform classical imbalance methods (**No Resampling**, **Class Weights**, **SMOTENC**) under strict chronological splits, equal-budget tuning, validation-only thresholding, real temporal drift floors, and empirical memorization audits (**DCR** + black-box distance-based **MIA**).
+End-to-end, chronologically evaluated benchmark and local audit platform for **synthetic tabular fraud generation** on the **IEEE-CIS Fraud Detection** dataset (`590,540` transactions, `3.38%–3.90%` fraud). Synfra rigorously tests whether deep generative models (**CTGAN**, **TVAE**, **TabDDPM**) outperform classical imbalance methods (**No Resampling**, **Class Weights**, **SMOTENC**) under strict chronological splits, equal-budget tuning, validation-only thresholding, real temporal drift floors, and empirical memorization audits (**DCR** + black-box distance-based **MIA**).
 
 > **Privacy & Compliance Disclaimer:** Empirical metrics (`DCR`, `MIA`) measure memorization risk against **specific attacks only**. This project does **not** implement formal Differential Privacy (`DP-SGD` / `DP-CTGAN`), and its outputs must **not** be labeled DPDP compliant, GDPR compliant, anonymous, or mathematically guaranteed private.
 
